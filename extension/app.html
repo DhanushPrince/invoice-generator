@@ -29,6 +29,12 @@
     </div>
     <button id="importBtn" class="primary">Import &amp; mark fields →</button> <span id="importStatus" class="muted"></span>
   </div>
+  <div class="card share">
+    <h2>Shared templates</h2>
+    <p class="muted">Got a <code>.invoice-template.json</code> file from someone? Import it to get their template — page, marked fields, custom fields and seller defaults — ready to use. Use <b>Export</b> on any template below to share yours.</p>
+    <input id="bundleFile" type="file" accept=".json,application/json" hidden>
+    <button id="bundleBtn">Import shared template (.json)</button> <span id="bundleStatus" class="muted"></span>
+  </div>
   <div id="tplList" class="tiles"></div>
 </section>
 <!-- EDITOR -->
@@ -37,11 +43,18 @@
     <label class="inline">Field to draw <select id="edType"></select></label>
     <span class="pager"><button id="edPrev">‹</button><span id="edPageNo">1/1</span><button id="edNext">›</button></span>
     <label class="inline">Zoom <input id="edZoom" type="range" min="0.6" max="2" step="0.1" value="1.2"></label>
+    <button id="edExport" title="Save and download a shareable .json copy of this template">Export</button>
     <button id="edSave" class="primary">Save template</button></div>
   <p class="muted">Drag a rectangle over the page. A box over existing sample text covers it (white-out) and draws your value in its place.</p>
   <div class="split">
     <div class="pagewrap"><div id="edPage" class="page"><img id="edImg" alt="template page"><div id="edOverlay" class="overlay"></div></div></div>
     <div class="side">
+      <div class="card" id="cfCard"><h3>Custom fields <span id="cfCount" class="pill">0</span></h3>
+        <div class="cfadd"><input id="cfName" placeholder="New field name, e.g. Buyer name" maxlength="60"><button id="cfAdd" class="small primary">+ Add custom field</button></div>
+        <div class="cfopts"><label class="inline"><input type="checkbox" id="cfMulti"> multi-line</label>
+          <label class="inline" title="Also switch the currently selected box to the new field"><input type="checkbox" id="cfAssign" checked> use for selected box</label></div>
+        <small id="cfMsg"></small>
+        <div id="cfList"></div></div>
       <div class="card"><h3>Marked fields <span id="edCount" class="pill">0</span></h3><div id="edRects"></div></div>
       <div class="card"><h3>Seller profile (defaults)</h3>
         <label>Business name<input id="sName"></label>
@@ -75,6 +88,7 @@
       <div class="card"><h3>Client <select id="fClientPick"><option value="">— saved clients —</option></select> <button id="fSaveClient" class="small">Save client</button></h3>
         <div class="grid2"><label>Name<input id="f_client_name"></label><label>GSTIN<input id="f_client_gstin" maxlength="15"><small id="m_client_gstin"></small></label></div>
         <label>Address<textarea id="f_client_address" rows="2"></textarea></label></div>
+      <div class="card" id="fCustomCard" hidden><h3>Custom fields</h3><div id="fCustomFields" class="grid2 cfgrid"></div></div>
       <div class="card"><h3>Line items</h3>
         <table class="items"><thead><tr><th>Description</th><th>HSN/SAC</th><th>Qty</th><th>Rate</th><th>GST %</th><th class="r">Amount</th><th></th></tr></thead><tbody id="fItems"></tbody></table>
         <button id="fAddItem" class="small">+ Add item</button>

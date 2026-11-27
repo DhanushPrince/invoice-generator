@@ -1,6 +1,7 @@
 import { APP_NAME } from './lib/config.js';
 import { STATES, validateGSTIN, stateFromGSTIN, nextInvoiceNumber, formatINR, amountInWords } from './lib/gst.js';
-import { FIELD_TYPES, FIELD, MULTILINE } from './lib/fields.js';
+import { FIELD_TYPES, customFieldsOf, addCustomField, removeCustomField, customUsage, fieldOptions, fieldLabel, isMultilineField } from './lib/fields.js';
+import { makeSource, exportTemplateJson, bundleFileName, importTemplate, base64ToBytes } from './lib/share.js';
 import * as db from './lib/db.js';
 import { pdfToPages, docxToPages, logoToPng } from './lib/render.js';
 import { drawPage, layoutAll, calcFor, buildPdf, buildDocxFile, download, loadFonts } from './lib/export.js';
@@ -15,7 +16,15 @@ const safe = (s) => String(s || 'invoice').replace(/[^\w.-]+/g, '_');
 document.title = APP_NAME; $('#appName').textContent = APP_NAME;
 const stateOpts = '<option value="">— state —</option>' + Object.entries(STATES).map(([c, n]) => `<option value="${c}">${c} · ${n}</option>`).join('');
 $$('.stateSel').forEach((s) => (s.innerHTML = stateOpts));
-$('#edType').innerHTML = FIELD_TYPES.map((f) => `<option value="${f.id}">${f.label}</option>`).join('');
+// Field dropdown: built-ins + the template's own custom fields (DOM-built: labels may come from imported files).
+function fieldSelect(sel, tpl, value) {
+  const cur = value ?? sel.value; sel.replaceChildren();
+  const opt = (f) => { const o = h('option', { value: f.id }, f.label); if (f.id === cur) o.selected = true; return o; };
+  sel.append(h('optgroup', { label: 'Built-in fields' }, FIELD_TYPES.map(opt)));
+  const cf = customFieldsOf(tpl); if (cf.length) sel.append(h('optgroup', { label: 'Custom fields' }, fieldOptions(tpl).filter((f) => f.group === 'template').map(opt)));
+  return sel;
+}
+fieldSelect($('#edType'), null);
 
 // ---------- navigation ----------
 function show(v) { $$('.nav button').forEach((b) => b.classList.toggle('active', b.dataset.view === v)); $$('.view').forEach((s) => s.classList.toggle('active', s.id === 'view-' + v)); onShow[v]?.(); }
@@ -27,8 +36,9 @@ async function renderTemplates() {
   const list = (await db.all('templates')).sort((a, b) => b.createdAt - a.createdAt), el = $('#tplList'); el.innerHTML = '';
   if (!list.length) el.append(h('div', { class: 'empty' }, 'No templates yet — import your first invoice above.'));
   for (const t of list) el.append(h('div', { class: 'tile' }, h('img', { src: t.pages[0].img, alt: '' }), h('div', {},
-    h('b', {}, t.name), h('span', { class: 'muted' }, `${t.kind.toUpperCase()} · ${t.pages.length} page(s) · ${t.rects.length} fields`),
+    h('b', {}, t.name), h('span', { class: 'muted' }, `${t.kind.toUpperCase()} · ${t.pages.length} page(s) · ${t.rects.length} fields` + (customFieldsOf(t).length ? ` · ${customFieldsOf(t).length} custom` : '')),
     h('div', { class: 'acts' }, h('button', { class: 'small primary', onclick: () => startInvoice(t.id) }, 'Use'), h('button', { class: 'small', onclick: () => openEditor(t.id) }, 'Edit fields'),
+      h('button', { class: 'small', title: 'Download a .json file you can share; others import it under Templates', onclick: () => exportTpl(t) }, 'Export'),
       h('button', { class: 'small danger', onclick: async () => { if (confirm(`Delete template "${t.name}"?`)) { await db.del('templates', t.id); renderTemplates(); } } }, 'Delete')))));
 }
 $('#importBtn').addEventListener('click', async () => {
@@ -37,13 +47,34 @@ $('#importBtn').addEventListener('click', async () => {
   try {
     const buf = await f.arrayBuffer(), isPdf = /\.pdf$/i.test(f.name) || f.type === 'application/pdf';
     if (!isPdf && !/\.docx$/i.test(f.name)) throw new Error('Only .pdf and .docx are supported');
+    const source = makeSource(f.name, isPdf ? 'pdf' : 'docx', new Uint8Array(buf)); // before rendering: pdf.js detaches the buffer
     const pages = isPdf ? await pdfToPages(buf) : await docxToPages(buf);
     const logo = $('#tplLogo').files[0] ? await logoToPng($('#tplLogo').files[0]) : null;
-    const t = { id: db.uid(), name: $('#tplName').value.trim() || f.name.replace(/\.\w+$/, ''), kind: isPdf ? 'pdf' : 'docx', pages, rects: [], logo,
+    const t = { id: db.uid(), name: $('#tplName').value.trim() || f.name.replace(/\.\w+$/, ''), kind: isPdf ? 'pdf' : 'docx', source, pages, rects: [], customFields: [], logo,
       seller: { name: '', address: '', gstin: '', state: '' }, pattern: 'INV/{FY}/{SEQ:4}', counter: null, gstRate: 18, dueDays: 15, createdAt: Date.now() };
     await db.put('templates', t); $('#importStatus').textContent = ''; $('#tplFile').value = ''; $('#tplLogo').value = ''; $('#tplName').value = '';
     openEditor(t.id);
   } catch (e) { console.error(e); $('#importStatus').textContent = 'Import failed: ' + e.message; }
+});
+// ---------- share: export / import template bundles ----------
+function exportTpl(t) {
+  download(new TextEncoder().encode(exportTemplateJson(t)), bundleFileName(t), 'application/json');
+  toast(`Exported "${t.name}" — share the .json file`);
+}
+$('#bundleBtn').onclick = () => $('#bundleFile').click();
+$('#bundleFile').addEventListener('change', async (e) => {
+  const f = e.target.files[0], st = $('#bundleStatus'); if (!f) return;
+  st.className = 'muted'; st.textContent = 'Importing…';
+  try {
+    if (f.size > 80 * 1024 * 1024) throw new Error('File is too large (max 80 MB)');
+    const existing = await db.all('templates');
+    const t = importTemplate(await f.text(), { uid: db.uid, existingNames: existing.map((x) => x.name) });
+    if (!t.pages.length) { const buf = base64ToBytes(t.source.data).buffer; t.pages = t.kind === 'pdf' ? await pdfToPages(buf) : await docxToPages(buf); }
+    await db.put('templates', t);
+    st.className = 'ok'; st.textContent = `✓ Imported "${t.name}" (${t.rects.length} fields${t.customFields.length ? `, ${t.customFields.length} custom` : ''}). Click Use to fill it.`;
+    renderTemplates(); refreshTplSelect(true);
+  } catch (err) { console.warn(err); st.className = 'err'; st.textContent = '✕ ' + (err instanceof SyntaxError ? 'Invalid template file: not valid JSON' : err.message); }
+  finally { e.target.value = ''; }
 });
 
 // ---------- mark editor ----------
@@ -52,6 +83,7 @@ async function openEditor(id) {
   ed.tpl = await db.get('templates', id); ed.page = 0; ed.sel = null;
   const s = ed.tpl.seller; $('#sName').value = s.name; $('#sAddr').value = s.address; $('#sGstin').value = s.gstin; $('#sState').value = s.state;
   $('#sPattern').value = ed.tpl.pattern; $('#sGst').value = String(ed.tpl.gstRate); $('#sDue').value = ed.tpl.dueDays; $('#edTitle').textContent = 'Mark fields · ' + ed.tpl.name;
+  ed.tpl.customFields = customFieldsOf(ed.tpl); fieldSelect($('#edType'), ed.tpl, FIELD_TYPES[0].id); $('#cfMsg').textContent = '';
   show('editor'); drawEditor();
 }
 function drawEditor() {
@@ -60,7 +92,7 @@ function drawEditor() {
   $('#edPageNo').textContent = `${ed.page + 1}/${t.pages.length}`; $('#edCount').textContent = t.rects.length;
   const ov = $('#edOverlay'); ov.innerHTML = '';
   for (const r of t.rects.filter((r) => (r.page || 0) === ed.page)) {
-    const d = h('div', { class: 'rect' + (ed.sel === r.id ? ' sel' : ''), 'data-id': r.id, 'data-type': r.type }, h('span', {}, FIELD[r.type].label));
+    const d = h('div', { class: 'rect' + (ed.sel === r.id ? ' sel' : ''), 'data-id': r.id, 'data-type': r.type }, h('span', {}, fieldLabel(t, r.type)));
     Object.assign(d.style, { left: r.x * 100 + '%', top: r.y * 100 + '%', width: r.w * 100 + '%', height: r.h * 100 + '%' });
     d.addEventListener('mousedown', (e) => { e.stopPropagation(); ed.sel = r.id; startMove(e, r); drawEditor(); });
     ov.append(d);
@@ -68,7 +100,7 @@ function drawEditor() {
   const list = $('#edRects'); list.innerHTML = '';
   if (!t.rects.length) list.append(h('p', { class: 'muted' }, 'No fields yet. Pick a field type and drag on the page.'));
   t.rects.forEach((r) => {
-    const typeSel = h('select', { onchange: (e) => { r.type = e.target.value; drawEditor(); } }, FIELD_TYPES.map((f) => { const o = h('option', { value: f.id }, f.label); if (f.id === r.type) o.selected = true; return o; }));
+    const typeSel = fieldSelect(h('select', { onchange: (e) => { r.type = e.target.value; drawEditor(); } }), t, r.type);
     const cover = h('input', { type: 'checkbox', onchange: (e) => (r.cover = e.target.checked) }); cover.checked = r.cover !== false;
     const bold = h('input', { type: 'checkbox', onchange: (e) => (r.bold = e.target.checked) }); bold.checked = !!r.bold;
     const fs = h('input', { type: 'number', min: 5, max: 48, step: 0.5, value: r.fontSize || 10, onchange: (e) => (r.fontSize = Number(e.target.value)) });
@@ -78,7 +110,40 @@ function drawEditor() {
     if (r.type === 'custom') kids.push(h('input', { placeholder: 'Default text / label', value: r.text || '', oninput: (e) => (r.text = e.target.value) }));
     list.append(h('div', { class: 'ritem' + (ed.sel === r.id ? ' sel' : ''), onclick: () => { if (ed.sel !== r.id) { ed.sel = r.id; if ((r.page || 0) !== ed.page) ed.page = r.page || 0; drawEditor(); } } }, kids));
   });
+  drawCustomList();
 }
+// Custom fields card in the editor sidebar
+function drawCustomList() {
+  const t = ed.tpl, box = $('#cfList'); box.replaceChildren(); const cf = customFieldsOf(t);
+  $('#cfCount').textContent = cf.length;
+  if (!cf.length) box.append(h('p', { class: 'muted' }, 'Add any field your invoice needs, e.g. Buyer name, Consignee, PAN, Voucher No.'));
+  for (const c of cf) {
+    const used = customUsage(t, c.key);
+    const ml = h('input', { type: 'checkbox', title: 'Multi-line input', onchange: (e) => { c.multiline = e.target.checked; } }); ml.checked = !!c.multiline;
+    box.append(h('div', { class: 'cfrow', 'data-key': c.key },
+      h('b', { title: c.key }, c.label), h('span', { class: 'muted' }, used ? `${used} box${used > 1 ? 'es' : ''}` : 'not marked'),
+      h('label', { class: 'inline' }, ml, 'multi-line'),
+      h('button', { class: 'small', title: 'Draw boxes for this field', onclick: () => { $('#edType').value = c.key; toast(`Drag on the page to mark "${c.label}"`); } }, 'Draw'),
+      h('button', { class: 'small danger', title: 'Remove this custom field', onclick: () => {
+        if (used && !confirm(`"${c.label}" is marked in ${used} box(es). Remove the field and its boxes?`)) return;
+        removeCustomField(t, c.key); if ($('#edType').value === c.key || !$('#edType').value) fieldSelect($('#edType'), t, FIELD_TYPES[0].id); else fieldSelect($('#edType'), t);
+        if (ed.sel && !t.rects.some((r) => r.id === ed.sel)) ed.sel = null; drawEditor();
+      } }, '✕')));
+  }
+}
+function addCustomFromInput() {
+  const t = ed.tpl; if (!t) return toast('Pick a template to edit first');
+  try {
+    const before = customFieldsOf(t).length, def = addCustomField(t, $('#cfName').value, $('#cfMulti').checked);
+    $('#cfMsg').className = 'ok'; $('#cfMsg').textContent = customFieldsOf(t).length > before ? `Added "${def.label}" — now drag on the page to mark it.` : `"${def.label}" already exists — selected it.`;
+    $('#cfName').value = ''; $('#cfMulti').checked = false;
+    const sel = ed.sel && t.rects.find((r) => r.id === ed.sel);
+    if (sel && $('#cfAssign').checked) sel.type = def.key; // optionally relabel the selected box
+    fieldSelect($('#edType'), t, def.key); drawEditor();
+  } catch (e) { $('#cfMsg').className = 'err'; $('#cfMsg').textContent = e.message; }
+}
+$('#cfAdd').onclick = addCustomFromInput;
+$('#cfName').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addCustomFromInput(); } });
 function rel(e) { const b = $('#edOverlay').getBoundingClientRect(); return { x: Math.min(1, Math.max(0, (e.clientX - b.left) / b.width)), y: Math.min(1, Math.max(0, (e.clientY - b.top) / b.height)) }; }
 $('#edOverlay').addEventListener('mousedown', (e) => {
   if (!ed.tpl || e.button !== 0) return; const p0 = rel(e), draft = h('div', { class: 'rect draft' }); $('#edOverlay').append(draft);
@@ -91,10 +156,10 @@ $('#edOverlay').addEventListener('mousedown', (e) => {
     const r = { id: db.uid(), page: ed.page, x: Math.min(p0.x, p.x), y: Math.min(p0.y, p.y), w, h: hh, type, cover: true,
       fontSize: type === 'line_items' ? 9 : Math.max(7, Math.min(14, Math.round(hh * pgH * 0.55 * 2) / 2)), bold: type === 'total' || type === 'invoice_no',
       align: ['subtotal', 'cgst', 'sgst', 'igst', 'total'].includes(type) ? 'right' : 'left' };
-    if (MULTILINE.has(type) || type.endsWith('address')) r.fontSize = Math.min(r.fontSize, 10);
+    if (isMultilineField(ed.tpl, type)) r.fontSize = Math.min(r.fontSize, 10);
     ed.tpl.rects.push(r); ed.sel = r.id;
-    const i = FIELD_TYPES.findIndex((f) => f.id === type); // advance to next unused type for speed
-    const next = FIELD_TYPES.slice(i + 1).find((f) => !ed.tpl.rects.some((x) => x.type === f.id)); if (next) $('#edType').value = next.id;
+    const opts = fieldOptions(ed.tpl), i = opts.findIndex((f) => f.id === type); // advance to next unused type for speed
+    const next = opts.slice(i + 1).find((f) => !ed.tpl.rects.some((x) => x.type === f.id)); if (next) $('#edType').value = next.id;
     drawEditor();
   };
   addEventListener('mousemove', mv); addEventListener('mouseup', up);
@@ -111,12 +176,15 @@ $('#edNext').onclick = () => { if (ed.tpl && ed.page < ed.tpl.pages.length - 1) 
 $('#edZoom').oninput = (e) => { ed.zoom = Number(e.target.value); drawEditor(); };
 gstinField($('#sGstin'), $('#sGstinMsg'), (sc) => ($('#sState').value = sc));
 $('#sLogo').onchange = async (e) => { if (e.target.files[0] && ed.tpl) { ed.tpl.logo = await logoToPng(e.target.files[0]); toast('Logo updated'); } };
-$('#edSave').onclick = async () => {
-  const t = ed.tpl; if (!t) return;
+function collectSeller(t) {
   t.seller = { name: $('#sName').value, address: $('#sAddr').value, gstin: $('#sGstin').value.trim().toUpperCase(), state: $('#sState').value };
   t.pattern = $('#sPattern').value.trim() || 'INV/{FY}/{SEQ:4}'; t.gstRate = Number($('#sGst').value); t.dueDays = Number($('#sDue').value) || 0;
+}
+$('#edSave').onclick = async () => {
+  const t = ed.tpl; if (!t) return; collectSeller(t);
   await db.put('templates', t); toast('Template saved'); startInvoice(t.id);
 };
+$('#edExport').onclick = async () => { const t = ed.tpl; if (!t) return toast('Pick a template to edit first'); collectSeller(t); await db.put('templates', t); exportTpl(t); };
 
 // ---------- GSTIN helper ----------
 function gstinField(inp, msg, onState) {
@@ -131,10 +199,10 @@ function gstinField(inp, msg, onState) {
 
 // ---------- fill ----------
 const fill = { tpl: null, inv: null };
-async function refreshTplSelect() {
+async function refreshTplSelect(listOnly = false) {
   const list = await db.all('templates'); const sel = $('#fTpl'), cur = fill.tpl?.id;
-  sel.innerHTML = list.map((t) => `<option value="${t.id}">${t.name}</option>`).join('') || '<option value="">(no templates)</option>';
-  if (cur) sel.value = cur; else if (list[0]) await startInvoice(list[0].id, null, true);
+  sel.replaceChildren(...(list.length ? list.map((t) => h('option', { value: t.id }, t.name)) : [h('option', { value: '' }, '(no templates)')]));
+  if (cur) sel.value = cur; else if (list[0] && !listOnly) await startInvoice(list[0].id, null, true);
   refreshClients();
 }
 $('#fTpl').onchange = (e) => startInvoice(e.target.value);
@@ -160,9 +228,20 @@ function bindForm() {
     const k = 'custom_' + r.id; if (inv.fields[k] == null) inv.fields[k] = r.text || '';
     cust.append(h('label', {}, `Custom text ${i + 1}`, h('input', { value: inv.fields[k], 'data-custom': r.id, oninput: (e) => { inv.fields[k] = e.target.value; preview(); } })));
   });
+  renderCustomFields();
   const types = new Set(tpl.rects.map((r) => r.type)), missing = FIELD_TYPES.filter((f) => !types.has(f.id) && !['custom', 'logo'].includes(f.id)).map((f) => f.label);
   $('#fMissing').textContent = tpl.rects.length ? (missing.length ? 'Not on this template (won\'t print): ' + missing.join(', ') : '') : '⚠ This template has no marked fields yet — use "Edit fields".';
   renderItems(); preview();
+}
+// "Custom fields" card: one input per template-defined field, bound to inv.fields[key].
+function renderCustomFields() {
+  const { inv, tpl } = fill, cf = customFieldsOf(tpl), box = $('#fCustomFields'); box.replaceChildren();
+  $('#fCustomCard').hidden = !cf.length;
+  for (const c of cf) {
+    const used = customUsage(tpl, c.key), attrs = { 'data-cf': c.key, oninput: (e) => { inv.fields[c.key] = e.target.value; preview(); } };
+    const el = c.multiline ? h('textarea', { ...attrs, rows: 2 }) : h('input', attrs); el.value = inv.fields[c.key] ?? '';
+    box.append(h('label', { class: c.multiline ? 'wide' : '' }, c.label, used ? '' : h('small', {}, 'not marked on the template — won\'t print'), el));
+  }
 }
 for (const k of TEXT_FIELDS) $('#f_' + k).addEventListener('input', (e) => { if (!fill.inv) return; fill.inv.fields[k] = e.target.value; if (k === 'invoice_no' && !binding) fill.inv.autoNumber = false; preview(); });
 gstinField($('#f_seller_gstin'), $('#m_seller_gstin'), (sc) => { $('#fSellerState').value = sc; if (fill.inv) fill.inv.sellerState = sc; });

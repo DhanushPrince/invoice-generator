@@ -37,3 +37,9 @@ table.list th,table.list td{padding:9px 12px;border-bottom:1px solid var(--line)
 .chk{display:flex;gap:6px;align-items:center}.pager button{padding:3px 9px}
 #toast{position:fixed;bottom:20px;right:20px;background:#0f172a;color:#fff;padding:10px 16px;border-radius:8px;opacity:0;transition:.3s;pointer-events:none}#toast.on{opacity:1}
 .empty{padding:30px;text-align:center;color:var(--mut)}
+.cfadd{display:flex;gap:6px;align-items:center}.cfadd input{margin:0}.cfadd button{white-space:nowrap}
+.cfopts{display:flex;gap:14px;margin:6px 0 2px;font-size:12px}
+.cfrow{display:flex;gap:6px;align-items:center;border:1px solid var(--line);border-radius:8px;padding:6px 8px;margin-top:6px;font-size:12px}
+.cfrow b{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.cfrow label.inline{font-size:11px}
+.cfgrid label.wide{grid-column:1/-1}[hidden]{display:none!important}code{background:#f1f5f9;padding:0 4px;border-radius:4px}
+.ok{color:#16a34a}.err{color:#dc2626}

@@ -14,6 +14,8 @@ The product name lives in one constant: `extension/lib/config.js` (`APP_NAME`; a
    Saved clients for reuse.
 4. **Export**: PDF (pdf-lib; page background image + vector text using embedded DejaVu Sans so ₹ renders and text is selectable/searchable) and DOCX.
 5. **History**: re-download PDF/DOCX, edit, duplicate (gets next number), delete.
+6. **Custom fields**: in *Mark fields → Custom fields*, type any name (e.g. *Buyer name*, *Consignee*, *PAN*, *Voucher No*) and click **+ Add custom field** (tick *multi-line* for addresses). It appears in the field dropdowns; draw one or more boxes for it. *New invoice* then shows a **Custom fields** card whose values are stamped into the preview, PDF, DOCX and saved in History. Removing a custom field also removes its boxes. Older templates keep working unchanged.
+7. **Share a template**: **Export** (on a template card, or in *Mark fields*) downloads `<name>.invoice-template.json` — one self-contained file with the page images, the original PDF/DOCX bytes (base64), marked boxes, custom fields, logo and seller defaults (the invoice counter is not shared). The recipient clicks **Templates → Import shared template (.json)**; it is validated and saved under a fresh id (and a unique name such as `Tally PO (2)`), so it never overwrites an existing template.
 
 Storage: IndexedDB (`itf-db`: templates, invoices, clients). No permissions requested in the manifest.
 
